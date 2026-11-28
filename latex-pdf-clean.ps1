@@ -16,6 +16,10 @@
 .PARAMETER KeepAll
     Keep all generated files (skip cleanup after compile)
 
+.PARAMETER Clean
+    Let latexmk -c remove the files it generated (alias: -c) instead of the
+    built-in list. Cannot be combined with -KeepAll.
+
 .PARAMETER Image
     Docker image to use (default: dferruzzo/latex:latest)
 
@@ -27,6 +31,9 @@
 
 .EXAMPLE
     latex-pdf-clean.ps1 -KeepAll -TexFile report.tex
+
+.EXAMPLE
+    latex-pdf-clean.ps1 -c report.tex
 #>
 
 [CmdletBinding()]
@@ -40,12 +47,22 @@ param(
     [Parameter(HelpMessage = "Keep all generated files (skip cleanup)")]
     [switch]$KeepAll,
 
+    [Parameter(HelpMessage = "Let latexmk -c do the cleanup")]
+    [Alias("c")]
+    [switch]$Clean,
+
     [Parameter(HelpMessage = "Docker image to use")]
     [string]$Image = $env:LATEX_IMAGE ?? "dferruzzo/latex:latest"
 )
 
 # Set error action preference
 $ErrorActionPreference = "Stop"
+
+# -KeepAll and -Clean contradict each other
+if ($KeepAll -and $Clean) {
+    Write-Error "Error: -KeepAll and -Clean (-c) cannot be used together"
+    exit 1
+}
 
 # Validate that the file exists
 if (-not (Test-Path -Path $TexFile -PathType Leaf)) {
@@ -114,7 +131,34 @@ try {
 }
 
 # Clean up intermediate files (unless -KeepAll was specified)
-if (-not $KeepAll) {
+if ($Clean) {
+    Write-Host "Cleaning up intermediate files with latexmk -c..." -ForegroundColor Yellow
+
+    # latexmk -c also deletes the log, so set it aside when -KeepLog was given
+    $logFile = Join-Path $texAbsDir "$texBaseName.log"
+    $logBackup = $null
+    if ($KeepLog -and (Test-Path $logFile)) {
+        $logBackup = [System.IO.Path]::GetTempFileName()
+        Copy-Item $logFile $logBackup -Force
+    }
+
+    # -bibtex makes latexmk also remove the generated .bbl
+    docker run --rm `
+        -v "${texAbsDir}:/data" `
+        --entrypoint latexmk `
+        $Image `
+        -c `
+        -bibtex `
+        $texFileName
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "latexmk -c exited with code $LASTEXITCODE"
+    }
+
+    if ($logBackup) {
+        Move-Item $logBackup $logFile -Force
+    }
+} elseif (-not $KeepAll) {
     Write-Host "Cleaning up intermediate files..." -ForegroundColor Yellow
     
     # Remove LaTeX auxiliary files

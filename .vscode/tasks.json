@@ -55,6 +55,23 @@
             "group": "build"
         },
         {
+            "label": "LaTeX: Compile and Clean with latexmk -c",
+            "type": "shell",
+            "command": "${workspaceFolder}/latex-pdf-clean.ps1",
+            "args": [
+                "-Clean",
+                "${file}"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "focus": false,
+                "clear": true
+            },
+            "group": "build"
+        },
+        {
             "label": "LaTeX: Test with sample.tex",
             "type": "shell",
             "command": "${workspaceFolder}/latex-pdf-clean.ps1",

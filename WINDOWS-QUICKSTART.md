@@ -38,6 +38,15 @@ latex-pdf-clean.ps1 -KeepLog report.tex
 latex-pdf-clean.ps1 -KeepAll report.tex
 ```
 
+### Clean Up with latexmk -c
+
+```powershell
+latex-pdf-clean.ps1 -c report.tex
+```
+
+Lets `latexmk -c` remove the files it generated for this document, instead of
+the built-in list. Cannot be combined with `-KeepAll`.
+
 ### Use from Any Folder (After Installation)
 
 After running `Install-Windows.ps1`, you can use it from any folder:

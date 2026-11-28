@@ -65,7 +65,8 @@ To remove the links:
 ```bash
 latexmk -pdf main.tex
 latexmk -lualatex main.tex
-latexmk -lualatex -pvc main.tex      # watch mode, rebuilds on save
+latexmk -pdf -pv main.tex            # compile, then open the PDF on the host
+latexmk -lualatex -pvc main.tex      # watch mode, rebuilds on save, opens the PDF once
 lualatex main.tex
 xelatex main.tex
 biber main
@@ -100,6 +101,7 @@ You can also run it without installing anything:
 | `TEXDOCKER_ENGINE` | `docker` | `docker` or `podman` |
 | `TEXDOCKER_ROOT` | current directory | Host directory to mount. Set it to a parent directory if the document uses `../` files |
 | `TEXDOCKER_ARGS` | (none) | Extra `docker run` arguments, e.g. `--network none` |
+| `TEXDOCKER_VIEWER` | `xdg-open` (`open` on macOS) | Host command used by `latexmk -pv`/`-pvc`, e.g. `evince` or `zathura --fork` |
 
 Example: a document that includes `../shared/refs.bib`:
 
@@ -117,8 +119,12 @@ TEXDOCKER_ROOT=~/papers latexmk -pdf main.tex
   outside `TEXDOCKER_ROOT` (fonts, images, `.bib` files) are not found.
 - **`-shell-escape`** works (e.g. `minted` uses the `pygmentize` in the image),
   but external programs must exist inside the image.
-- **Viewers** (`latexmk -pv`) cannot open a window from the container. Open the PDF
-  with your local viewer instead; most viewers reload it automatically.
+- **Viewers** (`latexmk -pv`, `-pvc`) run on the host. The container has no display,
+  so `texdocker` replaces latexmk's previewer with one that only records which file
+  to show, and opens that file with `TEXDOCKER_VIEWER`. With `-pvc` the viewer is
+  opened once; most viewers reload the PDF on each rebuild. Without `-pdf`,
+  `-lualatex` or `-xelatex` (or a `latexmkrc` setting), latexmk builds and opens a
+  `.dvi` file.
 
 ---
 
@@ -153,17 +159,24 @@ profile. See [WINDOWS-QUICKSTART.md](WINDOWS-QUICKSTART.md) for more.
 ### Usage
 
 ```bash
-latex-pdf-clean [-log] [-keep] <file.tex>                # Linux/macOS
+latex-pdf-clean [-log] [-keep] [-c] <file.tex>           # Linux/macOS
 ```
 
 ```powershell
-latex-pdf-clean.ps1 [-KeepLog] [-KeepAll] <file.tex>     # Windows
+latex-pdf-clean.ps1 [-KeepLog] [-KeepAll] [-c] <file.tex>  # Windows
 ```
 
 | Bash | PowerShell | Effect |
 |---|---|---|
 | `-log` | `-KeepLog` | Keep the `.log` file |
 | `-keep` | `-KeepAll` | Keep all generated files (no cleanup) |
+| `-c` | `-Clean` (or `-c`) | Clean up with `latexmk -c` instead of the built-in list (see below) |
+
+`-c` cannot be combined with `-keep`. It runs `latexmk -c -bibtex <file.tex>` in
+the container, which removes exactly the files latexmk recorded for that document
+(including `.bbl`, `.lof`, `.lot`, `.xdv`, ...), and leaves other documents' files
+in the same folder alone. It keeps the PDF and, on purpose, `.synctex.gz` so
+editors can still jump between source and PDF. The log is kept with `-log`.
 
 The image can be changed with `LATEX_IMAGE`, for example
 `LATEX_IMAGE=dferruzzo/latex:v1 ./latex-pdf-clean report.tex`.
@@ -183,6 +196,7 @@ The image can be changed with `LATEX_IMAGE`, for example
 4. Removes the auxiliary files: `.aux`, `.nav`, `.out`, `.snm`, `.toc`, `.vrb`,
    `.fls`, `.fdb_latexmk`, `.synctex.gz`, `.bbl`, `.blg`, `.bcf`, `.run.xml`,
    `.nlo`, `.dvi`, and `.log` unless `-log` is used. Nothing is removed with `-keep`.
+   With `-c`, a second container run of `latexmk -c -bibtex` does the cleanup instead.
 5. Prints the full path of the PDF, and of the log when `-log` is used.
 
 It exits with an error when no file or more than one file is given, the file does
@@ -194,12 +208,14 @@ not exist or is not `.tex`, an unknown option is passed, or `docker` is missing.
 ./latex-pdf-clean test/sample.tex          # compile, remove log
 ./latex-pdf-clean -log report.tex          # keep the log
 ./latex-pdf-clean -keep report.tex         # keep everything
+./latex-pdf-clean -c report.tex            # let latexmk -c clean up
 ```
 
 ```powershell
 latex-pdf-clean.ps1 report.tex
 latex-pdf-clean.ps1 -KeepLog report.tex
 latex-pdf-clean.ps1 -KeepAll report.tex
+latex-pdf-clean.ps1 -c report.tex
 ```
 
 ### VS Code

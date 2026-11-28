@@ -15,6 +15,7 @@
 #   TEXDOCKER_ROOT   host directory to mount   (default: current directory)
 #                    set it to a parent dir if your document uses ../files
 #   TEXDOCKER_ARGS   extra arguments for "docker run" (e.g. "--network none")
+#   TEXDOCKER_VIEWER host command for latexmk -pv/-pvc (default: xdg-open, or open on macOS)
 
 set -euo pipefail
 
@@ -65,7 +66,7 @@ if [[ "$invoked_as" == "texdocker" ]]; then
     --install)   shift; install_links "$@"; exit 0 ;;
     --uninstall) shift; uninstall_links "$@"; exit 0 ;;
     ""|-h|--help)
-      sed -n '2,18p' "$self" | sed 's/^# \{0,1\}//'
+      sed -n '2,19p' "$self" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
   esac
@@ -131,4 +132,80 @@ if [[ -n "${TEXDOCKER_ARGS:-}" ]]; then
   run_args+=(${TEXDOCKER_ARGS})
 fi
 
-exec "$engine" "${run_args[@]}" "$latex_image" "$@"
+if [[ "$cmd" != "latexmk" ]]; then
+  exec "$engine" "${run_args[@]}" "$latex_image" "$@"
+fi
+
+# latexmk -pv / -pvc: the container has no display and no viewer, so the
+# previewer must run on the host. latexmk's previewers are replaced by an
+# internal Perl sub that only records the file to view (it runs inside latexmk,
+# so it finishes before the container stops); texdocker opens it here.
+viewer=()
+if [[ -n "${TEXDOCKER_VIEWER:-}" ]]; then
+  read -ra viewer <<< "$TEXDOCKER_VIEWER"
+elif command -v xdg-open >/dev/null 2>&1; then
+  viewer=(xdg-open)
+elif command -v open >/dev/null 2>&1; then
+  viewer=(open)
+fi
+
+view_requests="$(mktemp "$cache_dir/view.XXXXXX")"
+run_args+=(-e "TEXDOCKER_VIEW_REQUESTS=$view_requests")
+
+watch_view_requests() {
+  local done_count=0 last=false n line
+  while :; do
+    [[ -e "$view_requests.done" ]] && last=true
+    n=0
+    while IFS= read -r line; do
+      n=$((n + 1))
+      (( n <= done_count )) && continue
+      done_count=$n
+      if (( ${#viewer[@]} )); then
+        echo "texdocker: opening $line" >&2
+        "${viewer[@]}" "$line" >/dev/null 2>&1 &
+      else
+        echo "texdocker: no viewer found on the host (set TEXDOCKER_VIEWER); open $line" >&2
+      fi
+    done < "$view_requests"
+    $last && break
+    sleep 0.3
+  done
+}
+
+watch_view_requests &
+watcher_pid=$!
+
+cleanup() {
+  kill "$watcher_pid" 2>/dev/null || true
+  rm -f "$view_requests" "$view_requests.done"
+}
+trap cleanup EXIT
+
+view_rc='sub texdocker_view {
+  open(my $fh, ">>", $ENV{TEXDOCKER_VIEW_REQUESTS}) or return 1;
+  print $fh Cwd::abs_path($_[0]), "\n";
+  close($fh);
+  return 0;
+}
+$pdf_previewer = $dvi_previewer = $ps_previewer = "internal texdocker_view %S";'
+
+# Run in the background (keeping stdin and the TTY) so that INT/TERM/HUP sent
+# to texdocker can be forwarded to the container client.
+"$engine" "${run_args[@]}" "$latex_image" \
+  -e "$view_rc" \
+  "$@" <&0 &
+engine_pid=$!
+trap 'kill -TERM "$engine_pid" 2>/dev/null || true' INT TERM HUP
+
+status=0
+wait "$engine_pid" || status=$?
+while kill -0 "$engine_pid" 2>/dev/null; do   # wait was interrupted by a signal
+  status=0
+  wait "$engine_pid" || status=$?
+done
+
+# Let the watcher handle requests written just before latexmk exited (-pv).
+touch "$view_requests.done"
+wait "$watcher_pid" 2>/dev/null || true
+exit "$status"

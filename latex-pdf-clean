@@ -6,6 +6,7 @@ set -euo pipefail
 # Initialize flags and variables
 keep_log=false          # Whether to keep the .log file
 keep_all=false          # Whether to keep all intermediate files
+latexmk_clean=false     # Whether to let latexmk -c do the cleanup
 input_tex=""            # The input .tex file path
 latex_image="${LATEX_IMAGE:-dferruzzo/latex:latest}" # Docker image to use
 
@@ -22,17 +23,22 @@ while [[ $# -gt 0 ]]; do
       keep_all=true
       shift
       ;;
+    -c)
+      # Let latexmk -c remove the files it generated
+      latexmk_clean=true
+      shift
+      ;;
     -*)
       # Unknown option
       echo "Error: unknown option: $1" >&2
-      echo "Usage: $(basename "$0") [-log] [-keep] <file.tex>" >&2
+      echo "Usage: $(basename "$0") [-log] [-keep] [-c] <file.tex>" >&2
       exit 1
       ;;
     *)
       # This must be the .tex file
       if [[ -n "$input_tex" ]]; then
         echo "Error: only one .tex file can be provided" >&2
-        echo "Usage: $(basename "$0") [-log] [-keep] <file.tex>" >&2
+        echo "Usage: $(basename "$0") [-log] [-keep] [-c] <file.tex>" >&2
         exit 1
       fi
       input_tex="$1"
@@ -44,7 +50,13 @@ done
 # Validate that a .tex file was provided
 if [[ -z "$input_tex" ]]; then
   echo "Error: no .tex file provided" >&2
-  echo "Usage: $(basename "$0") [-log] [-keep] <file.tex>" >&2
+  echo "Usage: $(basename "$0") [-log] [-keep] [-c] <file.tex>" >&2
+  exit 1
+fi
+
+# -keep and -c contradict each other
+if [[ "$keep_all" == true && "$latexmk_clean" == true ]]; then
+  echo "Error: -keep and -c cannot be used together" >&2
   exit 1
 fi
 
@@ -94,13 +106,37 @@ docker run --rm \
   "$tex_file"
 
 # Clean up intermediate files (unless -keep was specified)
-if [[ "$keep_all" != true ]]; then
+if [[ "$latexmk_clean" == true ]]; then
+  echo "Cleaning up intermediate files with latexmk -c..."
+
+  # latexmk -c also deletes the log, so set it aside when -log was given
+  log_file="$tex_abs_dir/$tex_name.log"
+  log_backup=""
+  if [[ "$keep_log" == true && -f "$log_file" ]]; then
+    log_backup="$(mktemp)"
+    cp -p "$log_file" "$log_backup"   # -p keeps the log's original permissions
+  fi
+
+  # -bibtex makes latexmk also remove the generated .bbl
+  docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -v "$tex_abs_dir:/data" \
+    --entrypoint latexmk \
+    "$latex_image" \
+    -c \
+    -bibtex \
+    "$tex_file"
+
+  if [[ -n "$log_backup" ]]; then
+    mv "$log_backup" "$log_file"
+  fi
+elif [[ "$keep_all" != true ]]; then
   echo "Cleaning up intermediate files..."
   
   # Remove LaTeX auxiliary files
   rm -f "$tex_abs_dir"/*.aux
   rm -f "$tex_abs_dir/$tex_name.nlo"
-    rm -f "$tex_abs_dir/$tex_name.dvi"
+  rm -f "$tex_abs_dir/$tex_name.dvi"
   rm -f "$tex_abs_dir/$tex_name.nav"
   rm -f "$tex_abs_dir/$tex_name.out"
   rm -f "$tex_abs_dir/$tex_name.snm"
