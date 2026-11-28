@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# texdocker: run TeX Live commands (latex, latexmk, lualatex, ...) inside Docker
+# as if they were installed natively.
+#
+# Usage:
+#   texdocker <command> [args...]      e.g. texdocker lualatex main.tex
+#   <command> [args...]                when invoked through a symlink named
+#                                      after the command (see --install)
+#   texdocker --install [dir]          create command symlinks (default ~/.local/bin)
+#   texdocker --uninstall [dir]        remove those symlinks
+#
+# Environment:
+#   LATEX_IMAGE      image to use              (default: dferruzzo/latex:latest)
+#   TEXDOCKER_ENGINE docker or podman          (default: docker)
+#   TEXDOCKER_ROOT   host directory to mount   (default: current directory)
+#                    set it to a parent dir if your document uses ../files
+#   TEXDOCKER_ARGS   extra arguments for "docker run" (e.g. "--network none")
+
+set -euo pipefail
+
+latex_image="${LATEX_IMAGE:-dferruzzo/latex:latest}"
+engine="${TEXDOCKER_ENGINE:-docker}"
+
+# Commands exposed by --install.
+commands=(
+  latex pdflatex xelatex lualatex luatex tex pdftex xetex
+  latexmk bibtex biber makeindex makeglossaries xindy
+  kpsewhich texdoc tlmgr
+)
+
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+invoked_as="$(basename "$0")"
+
+install_links() {
+  local dir="${1:-$HOME/.local/bin}"
+  mkdir -p "$dir"
+  for c in "${commands[@]}"; do
+    local target="$dir/$c"
+    if [[ -e "$target" && ! -L "$target" ]]; then
+      echo "skip: $target exists and is not a symlink" >&2
+      continue
+    fi
+    ln -sfn "$self" "$target"
+    echo "linked: $target -> $self"
+  done
+  case ":$PATH:" in
+    *":$dir:"*) ;;
+    *) echo "warning: $dir is not in PATH" >&2 ;;
+  esac
+}
+
+uninstall_links() {
+  local dir="${1:-$HOME/.local/bin}"
+  for c in "${commands[@]}"; do
+    local target="$dir/$c"
+    if [[ -L "$target" && "$(readlink -f "$target")" == "$self" ]]; then
+      rm -f "$target"
+      echo "removed: $target"
+    fi
+  done
+}
+
+if [[ "$invoked_as" == "texdocker" ]]; then
+  case "${1:-}" in
+    --install)   shift; install_links "$@"; exit 0 ;;
+    --uninstall) shift; uninstall_links "$@"; exit 0 ;;
+    ""|-h|--help)
+      sed -n '2,18p' "$self" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+  esac
+  cmd="$1"
+  shift
+else
+  cmd="$invoked_as"
+fi
+
+if ! command -v "$engine" >/dev/null 2>&1; then
+  echo "texdocker: $engine is not available in PATH" >&2
+  exit 127
+fi
+
+work_dir="$(pwd -P)"
+mount_root="$(cd "${TEXDOCKER_ROOT:-$work_dir}" && pwd -P)"
+case "$work_dir/" in
+  "$mount_root"/*) ;;
+  *)
+    echo "texdocker: current directory $work_dir is outside TEXDOCKER_ROOT=$mount_root" >&2
+    exit 1
+    ;;
+esac
+
+# Persistent, user-owned cache (LuaTeX font cache, tlmgr user mode, etc.).
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/texdocker"
+mkdir -p "$cache_dir"
+
+run_args=(
+  run --rm --init
+  # Same path inside and outside the container: error messages, SyncTeX and
+  # absolute paths in logs match the host.
+  -v "$mount_root:$mount_root"
+  -v "$cache_dir:$cache_dir"
+  -w "$work_dir"
+  -e "HOME=$cache_dir"
+  -e "TEXMFVAR=$cache_dir/texmf-var"
+  -e "SOURCE_DATE_EPOCH"
+  -e "TEXINPUTS"
+  -e "BIBINPUTS"
+  -e "BSTINPUTS"
+  # Works with both the new generic entrypoint and older images whose
+  # entrypoint is pdflatex.
+  --entrypoint "$cmd"
+)
+
+# Generated files must be owned by the host user.
+if [[ "$engine" == "podman" ]]; then
+  run_args+=(--userns=keep-id)
+else
+  run_args+=(--user "$(id -u):$(id -g)")
+fi
+
+# Interactive TTY only when attached to a terminal (keeps pipes and editors working).
+if [[ -t 0 && -t 1 ]]; then
+  run_args+=(-it)
+elif [[ ! -t 0 ]]; then
+  run_args+=(-i)
+fi
+
+if [[ -n "${TEXDOCKER_ARGS:-}" ]]; then
+  # shellcheck disable=SC2206
+  run_args+=(${TEXDOCKER_ARGS})
+fi
+
+exec "$engine" "${run_args[@]}" "$latex_image" "$@"

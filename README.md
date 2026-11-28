@@ -1,54 +1,141 @@
 # latex-pdf-clean
 
-Small Bash utility to compile a single `.tex` file to PDF using Docker (latest TeX Live) and then remove common LaTeX temporary files.
+Use a full, up-to-date **TeX Live** (`scheme-full`) from a Docker container,
+without installing TeX on your machine.
+
+The project provides two tools on top of the Docker image `dferruzzo/latex:latest`:
+
+| Tool | Platform | What it does |
+|---|---|---|
+| [`texdocker`](#texdocker-native-like-tex-commands) | Linux/macOS | Makes `latex`, `pdflatex`, `xelatex`, `lualatex`, `luatex`, `latexmk`, `bibtex`, `biber`, ... behave like native commands |
+| [`latex-pdf-clean`](#latex-pdf-clean-compile-and-clean-up) | Linux/macOS (Bash), Windows (PowerShell) | Compiles one `.tex` file to PDF with `latexmk` and removes the auxiliary files |
+
+## Project layout
+
+```
+Dockerfile             TeX Live image (Ubuntu 22.04 + scheme-full from CTAN)
+docker-entrypoint.sh   Image entrypoint: runs whatever command it is given
+texdocker              Wrapper that runs TeX commands in the container
+latex-pdf-clean        Bash: compile + clean up
+latex-pdf-clean.ps1    PowerShell: compile + clean up
+Install-Windows.ps1    Installs latex-pdf-clean.ps1 into your PATH
+Setup-Alias.ps1        Adds PowerShell aliases (latex, lpc)
+WINDOWS-QUICKSTART.md  Windows guide
+.vscode/tasks.json     VS Code build tasks
+test/                  Sample document (.tex, .bib, figure)
+```
 
 ## Requirements
 
-### Linux/macOS
-- `bash`
-- `docker` available in `PATH`
-- A local `.tex` file
-- Docker access to pull `dferruzzo/latex:latest` from Docker Hub
+- Docker (or Podman, for `texdocker`), and permission to pull `dferruzzo/latex:latest`
+  from Docker Hub. The image is about 2.25 GB and is downloaded on first use.
+- Linux/macOS: `bash`.
+- Windows: PowerShell 5.1+ and Docker Desktop.
 
-### Windows
-- PowerShell 5.1 or later (built into Windows 10/11)
-- Docker Desktop for Windows
-- A local `.tex` file
-- Docker access to pull `dferruzzo/latex:latest` from Docker Hub
+If Docker needs `sudo` on your machine, add your user to the `docker` group.
 
-## Install on Linux/macOS (after cloning)
+---
 
-From the project folder:
+## `texdocker`: native-like TeX commands
+
+`texdocker` runs TeX Live commands in the container as if they were installed
+locally. Your editor, Makefile or `latexmkrc` keep working as they are.
+
+### Install
+
+```bash
+./texdocker --install            # creates symlinks in ~/.local/bin
+./texdocker --install ~/bin      # or in another directory on your PATH
+```
+
+These commands are linked:
+`latex pdflatex xelatex lualatex luatex tex pdftex xetex latexmk bibtex biber
+makeindex makeglossaries xindy kpsewhich texdoc tlmgr`.
+
+An existing file that is not a symlink is never overwritten.
+
+To remove the links:
+
+```bash
+./texdocker --uninstall          # or: ./texdocker --uninstall ~/bin
+```
+
+### Usage
+
+```bash
+latexmk -pdf main.tex
+latexmk -lualatex main.tex
+latexmk -lualatex -pvc main.tex      # watch mode, rebuilds on save
+lualatex main.tex
+xelatex main.tex
+biber main
+kpsewhich article.cls
+```
+
+You can also run it without installing anything:
+
+```bash
+./texdocker lualatex main.tex
+```
+
+### How it works
+
+- The symlink name is the command that runs inside the container.
+- The current directory is mounted at the **same path** inside the container,
+  so logs, error messages and SyncTeX show host paths. This is what editors such
+  as VS Code LaTeX Workshop need.
+- The container runs with your UID/GID, so generated files are owned by you.
+  With Podman it uses `--userns=keep-id`.
+- Caches persist in `~/.cache/texdocker`, including the LuaTeX font cache. The
+  first `lualatex` run takes a few seconds longer; later runs are fast.
+- The TeX command's exit code is returned, so `make`, CI and editors detect failures.
+- A TTY is used only when the command runs in a terminal, so pipes and editors work.
+- `TEXINPUTS`, `BIBINPUTS`, `BSTINPUTS` and `SOURCE_DATE_EPOCH` are passed through.
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LATEX_IMAGE` | `dferruzzo/latex:latest` | Image to use |
+| `TEXDOCKER_ENGINE` | `docker` | `docker` or `podman` |
+| `TEXDOCKER_ROOT` | current directory | Host directory to mount. Set it to a parent directory if the document uses `../` files |
+| `TEXDOCKER_ARGS` | (none) | Extra `docker run` arguments, e.g. `--network none` |
+
+Example: a document that includes `../shared/refs.bib`:
+
+```bash
+cd ~/papers/article
+TEXDOCKER_ROOT=~/papers latexmk -pdf main.tex
+```
+
+### Notes
+
+- **Native TeX Live already installed:** `~/.local/bin` usually comes before
+  `/usr/bin` in `PATH`, so the symlinks take precedence. To keep both, install the
+  links into a directory that is not on your `PATH`, or into one that comes later.
+- **Only the mounted directory is visible** inside the container. Absolute paths
+  outside `TEXDOCKER_ROOT` (fonts, images, `.bib` files) are not found.
+- **`-shell-escape`** works (e.g. `minted` uses the `pygmentize` in the image),
+  but external programs must exist inside the image.
+- **Viewers** (`latexmk -pv`) cannot open a window from the container. Open the PDF
+  with your local viewer instead; most viewers reload it automatically.
+
+---
+
+## `latex-pdf-clean`: compile and clean up
+
+Compiles one `.tex` file to PDF with `latexmk` (bibliography and cross-references
+are resolved automatically), then removes the auxiliary files.
+
+### Install on Linux/macOS
 
 ```bash
 chmod +x latex-pdf-clean
+./latex-pdf-clean your-file.tex                          # from this folder
+sudo install -m 755 latex-pdf-clean /usr/local/bin/      # or system-wide
 ```
 
-### Option 1: use it from this folder
-
-Run with:
-
-```bash
-./latex-pdf-clean your-file.tex
-```
-
-### Option 2: install system-wide
-
-```bash
-sudo install -m 755 latex-pdf-clean /usr/local/bin/latex-pdf-clean
-```
-
-Then run from anywhere:
-
-```bash
-latex-pdf-clean your-file.tex
-```
-
-If Docker needs `sudo` on your machine, either run with `sudo` or add your user to the `docker` group.
-
-## Install on Windows (after cloning)
-
-### Automatic Installation (Recommended)
+### Install on Windows
 
 From the project folder in PowerShell:
 
@@ -56,158 +143,115 @@ From the project folder in PowerShell:
 .\Install-Windows.ps1
 ```
 
-This will:
-- Install `latex-pdf-clean.ps1` to `$HOME\bin`
-- Add it to your PATH automatically
-- Verify Docker is installed
+This installs `latex-pdf-clean.ps1` to `$HOME\bin`, adds that directory to your
+PATH and checks that Docker is installed. Restart the terminal afterwards. You can
+also run `.\latex-pdf-clean.ps1 your-file.tex` straight from the project folder.
 
-After installation, restart your terminal and run from anywhere:
+Optional: `.\Setup-Alias.ps1` adds the `latex` and `lpc` aliases to your PowerShell
+profile. See [WINDOWS-QUICKSTART.md](WINDOWS-QUICKSTART.md) for more.
+
+### Usage
+
+```bash
+latex-pdf-clean [-log] [-keep] <file.tex>                # Linux/macOS
+```
 
 ```powershell
-latex-pdf-clean.ps1 your-file.tex
+latex-pdf-clean.ps1 [-KeepLog] [-KeepAll] <file.tex>     # Windows
 ```
 
-### Manual Installation
+| Bash | PowerShell | Effect |
+|---|---|---|
+| `-log` | `-KeepLog` | Keep the `.log` file |
+| `-keep` | `-KeepAll` | Keep all generated files (no cleanup) |
 
-1. Copy `latex-pdf-clean.ps1` to a directory in your PATH (e.g., `C:\Users\YourName\bin`)
-2. Add that directory to your PATH if needed
-3. Run from anywhere: `latex-pdf-clean.ps1 your-file.tex`
+The image can be changed with `LATEX_IMAGE`, for example
+`LATEX_IMAGE=dferruzzo/latex:v1 ./latex-pdf-clean report.tex`.
 
-### Alternative: Use from project folder
+### What it does
 
-Without installation, run from the project folder:
+1. Checks the arguments: exactly one existing `.tex` file and no unknown options.
+2. Checks that `docker` is installed.
+3. Runs `latexmk` in the container, mounting the file's directory at `/data`:
 
-```powershell
-.\latex-pdf-clean.ps1 your-file.tex
-```
+   ```bash
+   docker run --rm --user "$(id -u):$(id -g)" -v "<tex_dir>:/data" \
+     --entrypoint latexmk dferruzzo/latex:latest \
+     -pdf -interaction=nonstopmode -file-line-error <file.tex>
+   ```
 
-## Dockerfile note
+4. Removes the auxiliary files: `.aux`, `.nav`, `.out`, `.snm`, `.toc`, `.vrb`,
+   `.fls`, `.fdb_latexmk`, `.synctex.gz`, `.bbl`, `.blg`, `.bcf`, `.run.xml`,
+   `.nlo`, `.dvi`, and `.log` unless `-log` is used. Nothing is removed with `-keep`.
+5. Prints the full path of the PDF, and of the log when `-log` is used.
 
-The script runs the published image `dferruzzo/latex:latest` by default, so `Dockerfile` is not required for day-to-day use.
-Keep `Dockerfile` if you want to rebuild, customize, or republish the image.
+It exits with an error when no file or more than one file is given, the file does
+not exist or is not `.tex`, an unknown option is passed, or `docker` is missing.
 
-## Usage
-
-### Linux/macOS
+### Examples
 
 ```bash
-./latex-pdf-clean [-log] [-keep] <file.tex>
+./latex-pdf-clean test/sample.tex          # compile, remove log
+./latex-pdf-clean -log report.tex          # keep the log
+./latex-pdf-clean -keep report.tex         # keep everything
 ```
-
-### Windows (PowerShell)
-
-```powershell
-latex-pdf-clean.ps1 [-KeepLog] [-KeepAll] <file.tex>
-```
-
-Default Docker image: `dferruzzo/latex:latest`.
-You can override it with the `LATEX_IMAGE` environment variable.
-
-### Options
-
-**Linux/macOS:**
-- `-log`: keep the generated `.log` file
-- `-keep`: keep all generated files (skip cleanup after compile)
-
-**Windows (PowerShell):**
-- `-KeepLog`: keep the generated `.log` file
-- `-KeepAll`: keep all generated files (skip cleanup after compile)
-
-## What it does
-
-1. Validates arguments:
-	- accepts at most one `.tex` file
-	- rejects unknown options
-2. Verifies the input file exists and has `.tex` extension.
-3. Verifies `docker` is installed.
-4. Runs `latexmk` in Docker (with your host user UID/GID), for example:
-
-	```bash
-	docker run --rm --user "$(id -u):$(id -g)" -v "<tex_dir>:/data" --entrypoint latexmk dferruzzo/latex:latest -pdf <file.tex>
-	```
-
-	If the image is not present locally, Docker will pull it automatically.
-	This ensures generated files are owned by your user (not `root`) and bibliography/cross-references are resolved automatically.
-
-5. Removes common auxiliary files:
-
-	- `.aux`, `.nav`, `.out`, `.snm`, `.toc`, `.vrb`
-	- `.fls`, `.fdb_latexmk`, `.synctex.gz`
-	- `.bbl`, `.blg`, `.bcf`, `.run.xml`
-	- `.log` (unless `-log` is used)
-
-   If `-keep` is used, no files are removed.
-
-## Output
-
-- Always prints the full path to the generated PDF.
-- If `-log` is used, also prints the full path to the `.log` file.
-
-## Examples
-
-### Linux/macOS
-
-Compile and remove log:
-
-```bash
-./latex-pdf-clean report.tex
-```
-
-Compile and keep log:
-
-```bash
-./latex-pdf-clean -log report.tex
-```
-
-Keep all files:
-
-```bash
-./latex-pdf-clean -keep report.tex
-```
-
-### Windows (PowerShell)
-
-Compile and remove log:
 
 ```powershell
 latex-pdf-clean.ps1 report.tex
-```
-
-Compile and keep log:
-
-```powershell
 latex-pdf-clean.ps1 -KeepLog report.tex
-```
-
-Keep all files:
-
-```powershell
 latex-pdf-clean.ps1 -KeepAll report.tex
 ```
 
+### VS Code
+
+`.vscode/tasks.json` has build tasks that use `latex-pdf-clean.ps1`. Run them with
+`Ctrl+Shift+B`. On Linux/macOS, `texdocker` is usually simpler with LaTeX
+Workshop: once the symlinks are installed, its default `latexmk` recipes work
+unchanged.
+
+---
+
+## Docker image
+
+The tools use the published image `dferruzzo/latex:latest`, so you only need the
+`Dockerfile` to rebuild, customize or republish the image.
+
+What the image contains:
+
+- Ubuntu 22.04 with the latest TeX Live `scheme-full` from CTAN, updated with
+  `tlmgr`. Documentation and sources are not installed.
+- `ghostscript` (for `epstopdf` and EPS figures), `python3-pygments` (for `minted`),
+  `make` and `git`.
+- A pre-built LuaTeX font cache.
+- TeX binaries on `PATH` through `/opt/texlive/bin/current`, which works on both
+  x86_64 and aarch64.
+- A generic entrypoint that runs the command it is given. With no command it
+  prints the TeX version. It also makes `HOME` writable when the container runs
+  as an arbitrary `--user`.
+
+Build and publish:
+
 ```bash
-./latex-pdf-clean -log report.tex
+docker build -t dferruzzo/latex:latest .
+docker push dferruzzo/latex:latest
 ```
 
-Compile and keep all generated files:
+Use it directly, without the wrappers:
 
 ```bash
-./latex-pdf-clean -keep report.tex
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/data" dferruzzo/latex latexmk -pdf main.tex
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/data" dferruzzo/latex lualatex main.tex
 ```
 
-Compile with a custom image tag:
+Images built before the generic entrypoint have `pdflatex` as their entrypoint.
+Both wrappers pass `--entrypoint`, so they work with old and new images.
+
+## Testing
 
 ```bash
-LATEX_IMAGE=dferruzzo/latex:v1 ./latex-pdf-clean report.tex
+cd test
+../texdocker latexmk -pdf sample.tex       # or: ../latex-pdf-clean sample.tex
 ```
 
-## Error cases
-
-The script exits with error when:
-
-- no input file is provided
-- more than one file is provided
-- input is not a `.tex` file
-- file does not exist
-- unknown option is passed
-- `docker` is not available
+`sample.tex` uses a figure, a table and a BibTeX citation, which exercises the
+bibliography pass.
