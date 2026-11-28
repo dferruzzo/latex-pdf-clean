@@ -24,6 +24,8 @@ RUN apt-get update && \
 #  - bin/current: architecture-independent path to the binaries (x86_64/aarch64)
 #  - the LuaTeX font cache is pre-built in TEXMFSYSVAR so lualatex does not
 #    rebuild it on every container run
+ENV PATH="/opt/texlive/bin/current:${PATH}"
+
 WORKDIR /tmp
 RUN wget -qO- https://mirror.ctan.org/systems/texlive/tlnet/install-tl-unx.tar.gz \
     | tar -xz && \
@@ -39,12 +41,15 @@ RUN wget -qO- https://mirror.ctan.org/systems/texlive/tlnet/install-tl-unx.tar.g
       > /tmp/texlive.profile && \
     ./${install_dir}/install-tl -profile /tmp/texlive.profile && \
     ln -s "$(find /opt/texlive/bin -mindepth 1 -maxdepth 1 -type d | head -n 1)" /opt/texlive/bin/current && \
-    /opt/texlive/bin/current/tlmgr update --self --all && \
-    TEXMFVAR=/opt/texlive/texmf-var /opt/texlive/bin/current/luaotfload-tool --update --force && \
-    chmod -R a+rX /opt/texlive/texmf-var && \
+    tlmgr update --self --all && \
     rm -rf /tmp/*
 
-ENV PATH="/opt/texlive/bin/current:${PATH}"
+RUN TEXMFVAR=/opt/texlive/texmf-var luaotfload-tool --update --force && \
+    chmod -R a+rX /opt/texlive/texmf-var
+
+# Make TeX Live fonts visible to fontconfig (needed by xelatex/fontspec).
+RUN cp /opt/texlive/texmf-var/fonts/conf/texlive-fontconfig.conf /etc/fonts/conf.d/09-texlive.conf && \
+    fc-cache -fs
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint
 RUN chmod 755 /usr/local/bin/docker-entrypoint
